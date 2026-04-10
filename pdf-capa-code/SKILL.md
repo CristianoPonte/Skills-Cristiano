@@ -63,10 +63,11 @@ SECOES:
   - "Teoria Sistematizada"
   - "Caderno de Lei"
 
-RADICAL_FINALIZADOS: "FINALIZADOS"
+RADICAL_FINALIZADOS: "FINALIZADO"
 RADICAL_DESTINO: "VERSÃO FINAL"
 PREFIXO_CAPA: "#CAPA"
-MIME_DOCUMENTO: "application/vnd.google-apps.document"
+MIME_GDOC:  "application/vnd.google-apps.document"
+MIME_DOCX:  "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ```
 
 > Todas as buscas usam "contains" (não nome exato). Prefixos/sufixos nos nomes
@@ -122,14 +123,14 @@ Se nenhuma seção for encontrada, informar o usuário e parar.
 
 #### Passo 3 — Coletar IDs da seção atual
 
-**a) Subpastas internas** (busca pelo radical "FINALIZADOS" e "VERSÃO FINAL"):
+**a) Subpastas internas** (busca pelo radical "FINALIZADO" e "VERSÃO FINAL"):
 
 ```bash
 gws drive files list --params '{"q": "\"SECAO_ID\" in parents and mimeType=\"application/vnd.google-apps.folder\"", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
 ```
 
 Filtrar no código (não na query) com comparação case-insensitive (`name.lower()`):
-- `FINALIZADOS_ID` → item cujo `name.lower()` contém `"finalizados"`
+- `FINALIZADO_ID` → item cujo `name.lower()` contém `"finalizado"` (sem 's')
 - `VERSAO_FINAL_ID` → item cujo `name.lower()` contém `"versão final"` ou `"versao final"`
 
 **b) Capa** — fica na raiz da seção (não dentro de FINALIZADOS):
@@ -138,11 +139,14 @@ Filtrar no código (não na query) com comparação case-insensitive (`name.lowe
 gws drive files list --params '{"q": "\"SECAO_ID\" in parents and name contains \"#CAPA\" and mimeType=\"application/pdf\"", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
 ```
 
-**c) Google Docs** dentro de FINALIZADOS:
+**c) Documentos** dentro de FINALIZADO (Google Docs nativos **e** arquivos .docx):
 
 ```bash
-gws drive files list --params '{"q": "\"FINALIZADOS_ID\" in parents and mimeType=\"application/vnd.google-apps.document\"", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
+gws drive files list --params '{"q": "\"FINALIZADO_ID\" in parents and (mimeType=\"application/vnd.google-apps.document\" or mimeType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\")", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name,mimeType)"}' 2>&1
 ```
+
+> Incluir `mimeType` nos fields é obrigatório — o script usa essa informação para decidir
+> se exporta diretamente (Google Docs) ou converte via Drive API (`.docx`).
 
 **d) Arquivos já na VERSÃO FINAL** (para verificar duplicatas):
 
@@ -164,18 +168,26 @@ Escrever `/tmp/batch_config.json` via Python inline:
 python3 -c "
 import json
 config = {
-  'capa_id': 'ID_DA_CAPA',
+  'capa_id': 'ID_DA_CAPA',                  # null para busca automática em FINALIZADO
+  'capa_fallback_folder_id': 'FINALIZADO_ID', # usado somente se capa_id for null
   'versao_final_id': 'ID_DA_VERSAO_FINAL',
   'existing_files': ['arquivo1.pdf', 'arquivo2.pdf'],
   'docs': [
-    {'id': 'DOC_ID_1', 'name': '1. Nome do documento'},
-    {'id': 'DOC_ID_2', 'name': '2. Nome do documento'}
+    {'id': 'DOC_ID_1', 'name': '1. Nome do documento', 'mimeType': 'application/vnd.google-apps.document'},
+    {'id': 'DOC_ID_2', 'name': '2. Nome do documento', 'mimeType': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
   ]
 }
 open('/tmp/batch_config.json', 'w').write(json.dumps(config, ensure_ascii=False, indent=2))
 print('batch_config.json escrito com sucesso')
 "
 ```
+
+> **Comportamentos automáticos do script:**
+> - Se `capa_id` for `null`, o script busca automaticamente `#CAPA` dentro de `capa_fallback_folder_id`.
+> - Nomes de arquivo com `.docx` no meio (ex.: `"doc. docx (rev)"`) são limpos automaticamente.
+> - Duplicatas na lista `docs` (mesmo nome resultante) geram aviso e são ignoradas.
+> - Docs temporários `_vde_temp_*` criados no Drive são apagados mesmo em caso de crash (Ctrl+C).
+> - Até 3 documentos são processados em paralelo; progresso é exibido em tempo real.
 
 Executar o script:
 

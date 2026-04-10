@@ -85,9 +85,9 @@ se necessário.
 
 ---
 
-### Pasta FINALIZADOS ou VERSÃO FINAL não encontrada (case-insensitive)
+### Pasta FINALIZADO ou VERSÃO FINAL não encontrada (case-insensitive)
 **Causa:** O código faz matching case-insensitive usando `name.lower()`. Variações como
-`finalizados`, `Finalizados`, `FINALIZADOS` são todas reconhecidas. O mesmo vale para
+`finalizado`, `Finalizado`, `FINALIZADO` são todas reconhecidas (radical sem 's'). O mesmo vale para
 `versão final`, `VERSÃO FINAL`, `Versao Final` (com ou sem acento).  
 **Observação:** Se nenhuma pasta for encontrada mesmo assim, verificar se o nome da pasta
-contém exatamente os radicais configurados (`FINALIZADOS` / `VERSÃO FINAL`).
+contém exatamente os radicais configurados (`FINALIZADO` / `VERSÃO FINAL`).
