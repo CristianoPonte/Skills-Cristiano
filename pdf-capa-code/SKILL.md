@@ -8,52 +8,73 @@ description: >
   "processa a pasta de Direito Civil", "gera os materiais finalizados" ou "coloca a capa
   nos docs" devem sempre acionar esta skill. Requer gws CLI autenticado e pypdf.
   Versão para Claude Code: usa bash puro, sem osascript.
+license: MIT
+compatibility:
+  tools:
+    - Bash
+  requires:
+    - gws CLI (npm install -g @googleworkspace/cli)
+    - pypdf (pip3 install pypdf)
+    - Python 3
+metadata:
+  version: "1.0.0"
+  author: CristianoPonte
+  organization: VDE Concursos
 ---
 
 # Skill: Montagem de PDFs com Capa — VDE Concursos (Claude Code)
 
-Recebe o link de uma pasta de disciplina no Google Drive, percorre as subpastas configuradas,
-exporta os Google Docs finalizados como PDF, aplica a capa como primeira página e faz upload
-do resultado na pasta de destino. Tudo via `gws` CLI rodando diretamente no bash — sem osascript,
-sem abrir navegador.
+Recebe o link de uma pasta de disciplina no Google Drive, percorre as subpastas
+configuradas, exporta os Google Docs finalizados como PDF, aplica a capa como
+primeira página e faz upload do resultado na pasta de destino. Tudo via `gws` CLI
+rodando diretamente no bash — sem osascript, sem abrir navegador.
 
-> **Diferença em relação à versão Cowork:** esta skill usa a ferramenta `Bash` do Claude Code
-> diretamente. Não há `mcp__Control_your_Mac__osascript` — todos os comandos `gws` e `python3`
-> são chamados via `Bash`.
+> **Diferença em relação à versão Cowork:** esta skill usa a ferramenta `Bash` do
+> Claude Code diretamente. Não há `mcp__Control_your_Mac__osascript` — todos os
+> comandos `gws` e `python3` são chamados via `Bash`.
 
 ---
 
-## ⚙️ CONFIGURAÇÃO (edite aqui para adaptar a outra organização)
+## Quando usar / não usar
+
+**Usar quando:**
+- O usuário fornecer um link de pasta do Google Drive de uma disciplina
+- Frases como: "monta os PDFs", "processa a pasta de X", "gera os materiais finalizados", "coloca a capa nos docs", "exporta os PDFs"
+
+**Não usar quando:**
+- O usuário quiser apenas listar arquivos do Drive sem processar
+- O usuário fornecer PDFs locais (sem envolvimento de Google Drive)
+- Não há `gws` CLI disponível (orientar instalação antes de prosseguir)
+
+---
+
+## Inputs necessários
+
+| Input | Formato | Exemplo |
+|-------|---------|---------|
+| Link da pasta da disciplina | URL do Google Drive | `https://drive.google.com/drive/u/1/folders/ABC123` |
+
+---
+
+## Configuração (adapte aqui para outra organização)
 
 ```yaml
-# Radicais das seções dentro da pasta da disciplina (busca por "contains", não nome exato)
 SECOES:
   - "Teoria Sistematizada"
   - "Caderno de Lei"
 
-# Radical da pasta com os docs prontos (busca por "contains")
 RADICAL_FINALIZADOS: "FINALIZADOS"
-
-# Radical da pasta de destino (busca por "contains")
 RADICAL_DESTINO: "VERSÃO FINAL"
-
-# Prefixo do arquivo de capa (busca por "contains" dentro da raiz da seção)
 PREFIXO_CAPA: "#CAPA"
-
-# Tipo MIME dos documentos fonte (Google Docs nativos)
 MIME_DOCUMENTO: "application/vnd.google-apps.document"
 ```
 
-> Para adaptar a outra organização: edite apenas este bloco CONFIGURAÇÃO.
-> Todas as buscas usam "contains" (não nome exato), então prefixos/sufixos nos nomes
+> Todas as buscas usam "contains" (não nome exato). Prefixos/sufixos nos nomes
 > das pastas não afetam o funcionamento.
 
 ---
 
 ## Pré-requisitos
-
-Todos os comandos rodam **diretamente via Bash** — o Claude Code tem acesso ao terminal do
-usuário, então basta usar a ferramenta `Bash` normalmente.
 
 Verificar antes de começar:
 
@@ -64,25 +85,26 @@ gws --version && gws auth status 2>&1
 Se `token_valid` não for `true`, orientar o usuário:
 
 ```bash
-# Instalação em máquina nova (client_secret.json vem do administrador):
 npm install -g @googleworkspace/cli
 pip3 install pypdf
 cp client_secret.json ~/.config/gws/client_secret.json
 gws auth login   # abre o navegador uma única vez
 ```
 
+> Sempre incluir nos params do gws:
+> `"supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives"`
+
 ---
 
-## Fluxo de execução
-
-> Todos os comandos `gws` são chamados via `Bash` (bash puro, sem osascript).
->
-> Sempre incluir nos params: `"supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives"`
+## Passo a passo
 
 ### Passo 1 — Extrair o folder ID da URL
 
 Da URL do Drive, extrair o ID após `/folders/`:
-- `https://drive.google.com/drive/u/1/folders/ABC123` → ID = `ABC123`
+
+```
+https://drive.google.com/drive/u/1/folders/ABC123 → ID = ABC123
+```
 
 ### Passo 2 — Listar subpastas da disciplina
 
@@ -90,17 +112,13 @@ Da URL do Drive, extrair o ID após `/folders/`:
 gws drive files list --params '{"q": "\"FOLDER_ID\" in parents and mimeType=\"application/vnd.google-apps.folder\"", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
 ```
 
-Filtrar os resultados pelo nome usando `contains` nos radicais configurados.
-Por exemplo: manter apenas os que contêm "Teoria Sistematizada" **ou** "Caderno de Lei".
+Filtrar pelo nome usando "contains" nos radicais configurados.
 Se nenhuma seção for encontrada, informar o usuário e parar.
 
-### Passos 3 e 4 — Loop por seção (repetir para cada seção encontrada)
+### Passos 3 e 4 — Loop por seção
 
-> ⚠️ **Cada seção tem sua própria capa.** Os Passos 3 e 4 devem ser executados
-> **uma vez para "Teoria Sistematizada" e uma vez para "Caderno de Lei"** (ou para
-> quantas seções forem encontradas). Nunca misturar docs de seções diferentes num
-> mesmo `batch_config.json` — a capa da Teoria Sistematizada é diferente da do
-> Caderno de Lei.
+> ⚠️ Cada seção tem sua própria capa. Execute os passos 3 e 4 uma vez por seção.
+> Nunca misture docs de seções diferentes num mesmo `batch_config.json`.
 
 #### Passo 3 — Coletar IDs da seção atual
 
@@ -110,9 +128,9 @@ Se nenhuma seção for encontrada, informar o usuário e parar.
 gws drive files list --params '{"q": "\"SECAO_ID\" in parents and mimeType=\"application/vnd.google-apps.folder\"", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
 ```
 
-Do resultado, filtrar no código (não na query) usando comparação **case-insensitive** (`name.lower()`):
-- FINALIZADOS_ID → item cujo `name.lower()` contém `"finalizados"`
-- VERSAO_FINAL_ID → item cujo `name.lower()` contém `"versão final"` ou `"versao final"`
+Filtrar no código (não na query) com comparação case-insensitive (`name.lower()`):
+- `FINALIZADOS_ID` → item cujo `name.lower()` contém `"finalizados"`
+- `VERSAO_FINAL_ID` → item cujo `name.lower()` contém `"versão final"` ou `"versao final"`
 
 **b) Capa** — fica na raiz da seção (não dentro de FINALIZADOS):
 
@@ -132,22 +150,15 @@ gws drive files list --params '{"q": "\"FINALIZADOS_ID\" in parents and mimeType
 gws drive files list --params '{"q": "\"VERSAO_FINAL_ID\" in parents", "supportsAllDrives": true, "includeItemsFromAllDrives": true, "corpora": "allDrives", "fields": "files(id,name)"}' 2>&1
 ```
 
-**Validações antes de prosseguir por seção:**
-- Sem FINALIZADOS? → avisar e pular seção
-- Sem VERSÃO FINAL? → avisar e pular seção
-- Sem capa (#CAPA)? → avisar e pular seção
-- Nenhum Google Doc em FINALIZADOS? → avisar e pular seção
-
 #### Passo 4 — Executar o script para esta seção
 
-Cada seção gera seu próprio `batch_config.json` com a capa e docs daquela seção.
-Copiar o script desta skill para `/tmp` (só na primeira seção; reutilizar nas demais) e montar o config:
+Copiar o script para `/tmp` (só na primeira seção; reutilizar nas demais):
 
 ```bash
 cp '<SKILL_DIR>/scripts/process_batch.py' /tmp/process_batch.py
 ```
 
-Escrever `/tmp/batch_config.json` via Python inline (evita problemas de escaping com heredoc):
+Escrever `/tmp/batch_config.json` via Python inline:
 
 ```bash
 python3 -c "
@@ -166,22 +177,15 @@ print('batch_config.json escrito com sucesso')
 "
 ```
 
-Executar o script para esta seção:
+Executar o script:
 
 ```bash
 python3 /tmp/process_batch.py 2>&1
 ```
 
-Guardar o resultado JSON desta seção e repetir os Passos 3 e 4 para a próxima seção.
+Guardar o resultado JSON e repetir os Passos 3 e 4 para a próxima seção.
 
-> O `<SKILL_DIR>` é o diretório desta skill (onde está este SKILL.md).
-> No Claude Code, o caminho pode ser obtido via `~/.claude/skills/pdf-capa-code` ou
-> consultando o arquivo de configuração do plugin.
-> O script `scripts/process_batch.py` já está bundled — não precisa ser reescrito a cada execução.
-
-### Passo 5 — Apresentar o resultado consolidado de todas as seções
-
-Após processar todas as seções, apresentar na conversa um resumo enxuto por seção:
+### Passo 5 — Apresentar resultado consolidado
 
 ```
 Consumidor · 08/04/2026
@@ -194,27 +198,46 @@ Consumidor · 08/04/2026
 ```
 
 Legenda:
-- ✓ `ok` → enviado com sucesso (N páginas)
+- ✓ `ok` → enviado com sucesso
 - ○ `skipped` → já existia na VERSÃO FINAL, pulado
 - ✗ `error` → falhou: [motivo]
 
-Se houver erros, listá-los após o resumo e oferecer reprocessar apenas os que falharam.
+Se houver erros, listá-los e oferecer reprocessar apenas os que falharam.
+
+---
+
+## Critérios de conclusão
+
+- [ ] Todas as seções encontradas foram processadas
+- [ ] Cada PDF enviado contém a capa como primeira página
+- [ ] Nenhum arquivo foi duplicado na VERSÃO FINAL
+- [ ] Resumo consolidado apresentado ao usuário
+- [ ] Erros (se houver) listados com causa e sugestão de correção
+
+---
+
+## Falhas comuns
+
+Consulte `references/troubleshooting.md` para a lista completa. Resumo:
+
+| Sintoma | Causa provável | Ação |
+|---------|---------------|------|
+| `gws: command not found` | gws não instalado | `npm install -g @googleworkspace/cli` |
+| `token_valid: false` | Token expirado | `gws auth login` |
+| `ModuleNotFoundError: pypdf` | pypdf não instalado | `pip3 install pypdf` |
+| Capa não encontrada | Nome não começa com `#CAPA` ou não é PDF nativo | Verificar no Drive |
+| `insufficientFilePermissions` | Sem acesso de Editor na pasta | Verificar permissões |
+| Duplicata gerada | Doc renomeado entre execuções | Limpar manualmente a VERSÃO FINAL |
 
 ---
 
 ## Custo estimado em chamadas Bash
 
 | Etapa | Calls |
-|---|---|
-| Verificação de pré-requisitos (gws version + auth) | 1 |
+|-------|-------|
+| Verificação de pré-requisitos | 1 |
 | Listing inicial (subpastas da disciplina) | 1 |
-| Listings por seção (×N seções): subpastas + capa + docs + versão final | 4 × N |
+| Listings por seção (×N): subpastas + capa + docs + versão final | 4×N |
 | Copiar script + escrever batch_config | 2 |
-| Executar script (processa N docs internamente) | 1 |
+| Executar script | 1 |
 | **Total (2 seções)** | **~13** |
-
----
-
-## Referências
-
-- `references/troubleshooting.md` — erros comuns e como resolver
