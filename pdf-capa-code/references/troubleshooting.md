@@ -77,6 +77,39 @@ do Drive (é um Google Doc ou outro tipo), ou está numa subpasta em vez de na r
 
 ---
 
+### Formatação quebrada ao exportar DOCX para PDF
+
+**Sintomas:** texto de heading com cor errada (preto em vez de branco), fonte errada (Arial 20pt em vez de Poppins 11pt), caixa de heading muito alta, texto não centralizado — mesmo que o DOCX pareça correto no Word.
+
+**Causa raiz:** o Google Docs reimplementa a spec OOXML parcialmente. Ao converter DOCX → GDoc, ele **não propaga atributos herdados do estilo** para runs dentro de estruturas aninhadas (`w:sdt → w:tbl → w:tc → w:p`). Apenas atributos **explícitos** nos runs e parágrafos são honrados.
+
+Causas específicas encontradas:
+| Sintoma | Causa técnica |
+|---------|--------------|
+| Texto preto em fundo colorido | `color=ffffff` estava só no estilo — GDocs não propagou para runs na célula |
+| Fonte errada (Arial 20pt) | Duas definições de `Heading1` em `styles.xml`; GDocs usa a segunda (`sz=40`) em vez da correta |
+| Caixa muito alta | Segunda definição tinha `spacing before=400 after=120`; GDocs somava o espaçamento |
+| Texto no topo da caixa | `vAlign=top` na célula da tabela + margens de célula excessivas |
+
+**Solução:** injetar atributos explícitos no DOCX com `python-docx` antes do upload:
+```python
+# Em cada run de heading:
+# color, sz, szCs, rFonts, b, bCs
+
+# Em cada parágrafo pPr:
+# spacing before=0 after=0 line=240, jc=center
+
+# Em cada célula tcPr:
+# vAlign=center, tcMar top/bottom=40 twips
+
+# Em styles.xml:
+# Remover definições duplicadas de Heading1 com sz=40 e spacing excessivo
+```
+
+**Alternativa:** converter o documento-fonte para Google Docs nativo. Um GDoc exportado diretamente para PDF não passa pela camada de tradução OOXML — o que se vê no GDocs é exatamente o que vai para o PDF.
+
+---
+
 ### Documento processado aparece duplicado na VERSÃO FINAL
 **Causa:** O arquivo foi renomeado entre execuções, fazendo a verificação de duplicatas falhar.  
 **Solução:** A verificação compara por nome (`nome_do_doc.pdf`). Se o Google Doc foi renomeado,

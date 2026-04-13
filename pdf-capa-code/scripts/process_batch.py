@@ -38,7 +38,7 @@ from pathlib import Path
 # Constantes
 # ---------------------------------------------------------------------------
 
-CONFIG_PATH = Path("/tmp/batch_config.json")
+CONFIG_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/batch_config.json")
 TEMP_DIR    = Path(tempfile.mkdtemp(prefix="vde_pdf_"))
 MAX_WORKERS = 3
 
@@ -300,6 +300,21 @@ def convert_docx_to_pdf(file_id: str, dest_name: str) -> Path:
       2. Upload convertendo para Google Doc (registra para limpeza)
       3. Exporta o Google Doc como PDF
       4. Apaga o Google Doc temporário
+
+    LIMITAÇÃO CONHECIDA — herança de estilos no GDocs:
+      O Google Docs não propaga corretamente atributos de estilo (cor, fonte, espaçamento)
+      para runs dentro de estruturas aninhadas (ex.: headings em células de tabela w:sdt→w:tbl→w:tc).
+      Sintomas típicos: texto preto em fundo colorido, fonte errada, caixa de heading muito alta.
+
+      Causa raiz: o GDocs reimplementa a spec OOXML parcialmente. Atributos herdados do estilo
+      são ignorados; apenas atributos explícitos nos runs/parágrafos são honrados.
+
+      Solução para DOCX com headings complexos (tabelas com shd fill):
+        - Usar python-docx para injetar atributos explícitos em cada run e parágrafo
+          (color, sz, rFonts, b, spacing, jc, vAlign, tcMar) antes do upload
+        - Remover definições duplicadas de estilo em styles.xml que conflitem
+        - Alternativa: converter o documento-fonte para Google Docs nativo (o export
+          de GDoc nativo para PDF não tem essa limitação)
     """
     raw_name = f"raw_{file_id}.docx"
 
@@ -377,6 +392,127 @@ def merge_pdfs(cover_path: Path, doc_path: Path, output_path: Path) -> int:
     return len(writer.pages)
 
 
+def _is_page_number(text: str) -> bool:
+    t = text.strip()
+    return t.isdigit() and 1 <= int(t) <= 500
+
+
+def remove_separador_pages(pdf_path: Path) -> int:
+    """
+    Remove páginas com apenas 'Separador N' — geradas por Google Docs com múltiplas abas.
+    Retorna o número de páginas removidas. Opera in-place.
+    """
+    try:
+        import fitz
+    except ImportError:
+        return 0
+
+    doc = fitz.open(str(pdf_path))
+    sep_indices = [
+        i for i in range(len(doc))
+        if re.match(r"^Separador\s*\d+\s*$", doc[i].get_text().strip(), re.IGNORECASE)
+    ]
+    if not sep_indices:
+        doc.close()
+        return 0
+
+    doc.delete_pages(sep_indices)
+    data = doc.tobytes()
+    doc.close()
+    with open(str(pdf_path), "wb") as f:
+        f.write(data)
+    return len(sep_indices)
+
+
+def _get_toc_entries(page):
+    """
+    Detecta entradas de sumário: texto à esquerda + número de página à direita.
+    Ignora linhas onde o gap já está preenchido com dots (evita double-dotting em re-runs).
+    """
+    blocks = page.get_text("dict", flags=0)["blocks"]
+    by_y = {}
+    for b in blocks:
+        if b["type"] != 0:
+            continue
+        for line in b["lines"]:
+            for span in line["spans"]:
+                if not span["text"].strip() or span["text"].strip() == "\u200b":
+                    continue
+                y = round(span["origin"][1])
+                by_y.setdefault(y, []).append(span)
+
+    entries = []
+    for y, spans in sorted(by_y.items()):
+        left  = [s for s in spans if s["bbox"][0] < 200]
+        right = [s for s in spans if s["bbox"][0] > 480 and _is_page_number(s["text"])]
+        if not left or not right:
+            continue
+        left_span   = sorted(left, key=lambda s: s["bbox"][0])[0]  # leftmost topic span
+        x_text_end  = left_span["bbox"][2]
+        x_num_start = right[0]["bbox"][0]
+        if x_num_start - x_text_end < 30:
+            continue
+        # Skip if dots already exist in the gap (prevents double-dotting on re-runs)
+        has_dots = any(
+            s["bbox"][0] > x_text_end
+            and s["bbox"][2] < x_num_start
+            and all(c == "." for c in s["text"].strip())
+            and len(s["text"].strip()) > 3
+            for s in spans
+        )
+        if has_dots:
+            continue
+        entries.append((y, x_text_end, x_num_start, left_span["size"]))
+    return entries
+
+
+def add_toc_dots(pdf_path: Path) -> int:
+    """Adiciona dot leaders no sumário do PDF (in-place). Retorna nº de entradas processadas."""
+    try:
+        import fitz
+    except ImportError:
+        return 0  # pymupdf não instalado — pula silenciosamente
+
+    doc = fitz.open(str(pdf_path))
+    total = 0
+
+    # Detectar páginas com sumário (busca pela palavra exata nas primeiras 8)
+    toc_pages = []
+    for i in range(min(8, len(doc))):
+        text = doc[i].get_text()
+        if re.search(r'\bsum[aá]rio\b', text, re.IGNORECASE):
+            toc_pages += [i, i + 1]
+
+    for idx in sorted(set(toc_pages)):
+        if idx >= len(doc):
+            continue
+        page    = doc[idx]
+        entries = _get_toc_entries(page)
+        for (y, x_text_end, x_num_start, font_size) in entries:
+            margin     = 4
+            dot_start  = x_text_end + margin
+            dot_end    = x_num_start - margin
+            gap        = dot_end - dot_start
+            if gap < 5:
+                continue
+            dot_width  = 0.278 * font_size
+            num_dots   = max(1, int(gap / dot_width))
+            dots       = "." * num_dots
+            x_insert   = dot_start + (gap - num_dots * dot_width) / 2
+            page.insert_text((x_insert, y), dots, fontname="helv",
+                             fontsize=font_size, color=(0, 0, 0))
+            total += 1
+
+    if total:
+        data = doc.tobytes()
+        doc.close()
+        with open(str(pdf_path), "wb") as f:
+            f.write(data)
+        return total
+    doc.close()
+    return total
+
+
 def upload_pdf(file_path: Path, name: str, parent_folder_id: str):
     """Faz upload do PDF para a pasta VERSÃO FINAL."""
     subprocess.run(
@@ -423,7 +559,13 @@ def _process_one(doc: dict, capa_path: Path, versao_final_id: str,
             log(f"  [{idx}/{total}] → exportando Google Doc…")
             doc_path = export_gdoc_as_pdf(doc["id"], dest_name)
 
+        # Remove páginas "Separador N" geradas por Google Docs com múltiplas abas
+        n_sep = remove_separador_pages(doc_path)
+        if n_sep:
+            log(f"  [{idx}/{total}]   → {n_sep} pág(s) 'Separador N' removida(s)")
+
         pages = merge_pdfs(capa_path, doc_path, final_path)
+        add_toc_dots(final_path)
         upload_pdf(final_path, pdf_name, versao_final_id)
 
         log(f"  [{idx}/{total}] ✓ {name} — {pages} págs")

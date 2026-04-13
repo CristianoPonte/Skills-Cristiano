@@ -226,6 +226,32 @@ Se houver erros, listá-los e oferecer reprocessar apenas os que falharam.
 
 ---
 
+## DOCX vs Google Docs nativo — limitações de formatação
+
+Quando o documento-fonte é um `.docx`, o pipeline passa por duas traduções:
+```
+DOCX (Word) → GDoc (conversão) → PDF (export)
+```
+O Google Docs **reimplementa a spec OOXML parcialmente**. Atributos de estilo são ignorados quando não estão explícitos nos runs e parágrafos — apenas a herança implícita é perdida.
+
+**Estruturas afetadas:** headings dentro de tabelas (`w:sdt → w:tbl → w:tc → w:p`), típicas de documentos com headings em células coloridas.
+
+**Sintomas típicos:**
+- Texto preto em fundo colorido (ex.: `color=ffffff` só no estilo, não no run)
+- Fonte substituída (ex.: Poppins 11pt vira Arial 20pt por definição duplicada em `styles.xml`)
+- Caixa de heading com altura excessiva (espaçamento `before/after` da definição errada)
+- Texto alinhado ao topo em vez de centralizado (`vAlign=top` na célula)
+
+**Solução sem alterar o arquivo-fonte:** usar `python-docx` para injetar atributos explícitos antes do upload:
+- Cada `w:run`: `color`, `sz`, `szCs`, `rFonts`, `b`, `bCs` direto no `rPr`
+- Cada `w:p` pPr: `spacing before=0 after=0`, `jc=center`
+- Cada `w:tc` tcPr: `vAlign=center`, `tcMar top/bottom=40 twips`
+- Remover definições duplicadas de `Heading1` em `styles.xml`
+
+**Alternativa definitiva:** converter o documento-fonte para Google Docs nativo. O export de um GDoc nativo para PDF não tem essa limitação — o que se vê no GDocs é exatamente o que vai para o PDF.
+
+---
+
 ## Troubleshooting
 
 Ver `troubleshooting.md` para a lista completa. Resumo dos casos mais frequentes:
@@ -239,3 +265,4 @@ Ver `troubleshooting.md` para a lista completa. Resumo dos casos mais frequentes
 | `insufficientFilePermissions` | Sem acesso de Editor na pasta | Verificar permissões |
 | Duplicata gerada | Doc renomeado entre execuções | Limpar manualmente a VERSÃO FINAL |
 | Pasta não encontrada mesmo existindo | Radical errado ou acento faltando | Checar `name.lower()` vs radical configurado |
+| Heading com cor errada / fonte errada / caixa muito alta | DOCX com formatação implícita no estilo — GDocs não propaga herança para runs em tabelas | Ver seção "DOCX vs Google Docs nativo" acima; injetar atributos explícitos com python-docx |
